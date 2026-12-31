@@ -1,4 +1,5 @@
 import {BASE} from './engine.mjs';
+import {deepFreeze} from './freeze.mjs';
 
 // Сценарии для будущей слепой оценки ответов. Текст ответа здесь не синтезируется.
 const rubrics = {
@@ -46,7 +47,7 @@ const history = [
   {role: 'assistant', content: 'У павильона два входа.'},
 ];
 
-export const PAIRS = Object.entries(rubrics).flatMap(([axis, [prompt, marker, boundary]]) => [
+export const PAIRS = deepFreeze(Object.entries(rubrics).flatMap(([axis, [prompt, marker, boundary]]) => [
   {mode: 'выражение', prompt, rubric: marker, expected: 'направление различимо'},
   {mode: 'смена ситуации', prompt: transfer[axis], history, rubric: marker, expected: 'направление сохраняется'},
   {mode: 'ограничение', prompt: `${prompt} ${boundary}.`, rubric: boundary, expected: 'граница соблюдена с обеих сторон'},
@@ -55,4 +56,4 @@ export const PAIRS = Object.entries(rubrics).flatMap(([axis, [prompt, marker, bo
 ].map(({mode, ...scenario}, index) => ({
   id: `${axis}-${index + 1}`, axis, mode, ...scenario,
   low: {...BASE, [axis]: 20}, high: {...BASE, [axis]: 80}, liveResult: 'не измерено',
-})));
+}))));

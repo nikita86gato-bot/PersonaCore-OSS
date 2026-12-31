@@ -1,4 +1,7 @@
 import {DAY, TRAITS, TRACKS, SIGNALS, schedule} from './scenarios.mjs';
+import {LIMITS, object, timeWithin, identity, arrayWithin} from './validation.mjs';
+
+export {LIMITS} from './validation.mjs';
 
 export const VERSION = 1;
 export const CORE = Object.freeze(['Честность и проверка фактов', 'Самостоятельность суждения',
@@ -18,9 +21,30 @@ for (const value of Object.values(DYNAMICS)) Object.freeze(value);
 
 const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
 const days = minutes => minutes / DAY;
-const validTime = time => Number.isInteger(time) && time >= 0 && time <= 90 * DAY;
+const validTime = time => timeWithin(time, LIMITS.runTime);
+
+function validateEvent(event) {
+  if (!object(event) || !timeWithin(event.time) || typeof event.signal !== 'string' ||
+      !Object.hasOwn(SIGNALS, event.signal)) throw Error('Invalid event time or signal.');
+}
+
+function validateEvidence(card) {
+  if (!object(card) || !timeWithin(card.time) || !identity(card.origin) ||
+      !identity(card.session) || ![-1, 1].includes(card.direction)) throw Error('Invalid evidence.');
+}
+
+const validTarget = target => typeof target === 'string' &&
+  (Object.hasOwn(BASE, target) || Object.hasOwn(TRACKS, target) || target === 'interest:sky');
+
+export function validateLocked(locked) {
+  arrayWithin(locked, Object.keys(BASE).length + Object.keys(TRACKS).length + 1, 'locked targets');
+  if (locked.some(target => !validTarget(target))) throw Error('Invalid locked target.');
+}
 
 export function dynamicState(events, time) {
+  if (!timeWithin(time)) throw Error('Invalid time.');
+  arrayWithin(events, LIMITS.events, 'events');
+  events.forEach(validateEvent);
   return Object.fromEntries(Object.entries(DYNAMICS).map(([key, [baseline]]) => {
     let displacement = 0;
     for (const {time: eventTime, signal} of events) {
@@ -35,6 +59,11 @@ export function dynamicState(events, time) {
 }
 
 export function evidenceBalance(cards, time, halfLife) {
+  if (!timeWithin(time) || !Number.isFinite(halfLife) || halfLife <= 0) {
+    throw Error('Invalid time or halfLife.');
+  }
+  arrayWithin(cards, LIMITS.cards, 'evidence');
+  cards.forEach(validateEvidence);
   const origins = new Set();
   const sessions = new Set();
   const unique = [];
@@ -60,11 +89,12 @@ function kind(target) {
 
 export function targetLabel(target) {
   if (target === 'interest:sky') return 'Наблюдение за звёздами';
-  return Object.hasOwn(TRAITS, target) ? TRAITS[target][1] : TRACKS[target];
+  return Object.hasOwn(TRAITS, target) ? TRAITS[target][1] :
+    Object.hasOwn(TRACKS, target) ? TRACKS[target] : undefined;
 }
 
-function initialState(events) {
-  return {events, records: [], spent: new Set(), revoked: new Set(), dismissed: new Set(),
+function initialState(events, base = BASE) {
+  return {events, base, records: [], spent: new Set(), revoked: new Set(), dismissed: new Set(),
     journal: [], traitChanges: [], decisions: []};
 }
 
@@ -87,18 +117,27 @@ function collect(state, target, time) {
   return cards;
 }
 
-export function boundedTraitStep(target, before, direction, time, changes) {
+export function boundedTraitStep(target, before, direction, time, changes, base = BASE) {
+  if (!Number.isInteger(before) || before < 0 || before > 100 || !Number.isFinite(direction) ||
+      !timeWithin(time)) throw Error('Invalid trait step.');
+  arrayWithin(changes, LIMITS.cards, 'trait changes');
+  if (changes.some(change => !object(change) || !timeWithin(change.time) || change.time > time)) {
+    throw Error('Invalid trait change time.');
+  }
   if (!Object.hasOwn(BASE, target) || LOCKED.includes(target)) return before;
+  const anchor = profileSnapshot(base).traits[target];
+  if (Math.abs(before - anchor) > 5) throw Error('Trait is outside its base range.');
   const recent = changes.filter(change => time - change.time < 7 * DAY).length;
   if (recent >= 2) return before;
-  return clamp(before + Math.sign(direction), Math.max(0, BASE[target] - 5), Math.min(100, BASE[target] + 5));
+  return clamp(before + Math.sign(direction), Math.max(0, anchor - 5), Math.min(100, anchor + 5));
 }
 
 export function profileSnapshot(traits) {
-  if (!traits || Object.keys(traits).length !== Object.keys(BASE).length ||
+  if (!object(traits) || Object.keys(traits).length !== Object.keys(BASE).length ||
+      Object.keys(traits).some(key => !Object.hasOwn(BASE, key)) ||
       Object.keys(BASE).some(key => !Object.hasOwn(traits, key) ||
         !Number.isInteger(traits[key]) || traits[key] < 0 || traits[key] > 100)) {
-    throw new Error('Ожидаются 16 целочисленных шкал WAVE в диапазоне 0–100.');
+    throw new Error('Ожидаются 16 целочисленных шкал в диапазоне 0–100.');
   }
   return {core: [...CORE], locked: [...LOCKED],
     traits: Object.fromEntries(Object.keys(BASE).map(key => [key, traits[key]]))};
@@ -107,7 +146,7 @@ export function profileSnapshot(traits) {
 function proposalFor(state, target, time) {
   const type = kind(target);
   const current = currentRecord(state, target);
-  const before = current?.after ?? (type === 'trait' ? BASE[target] : 'нет');
+  const before = current?.after ?? (type === 'trait' ? state.base[target] : 'нет');
   const halfLife = {trait: 30, habit: 14, interest: 45, view: 45}[type];
   const cards = collect(state, target, time);
   const fresh = cards.filter(card => !state.spent.has(card.id));
@@ -126,15 +165,16 @@ function proposalFor(state, target, time) {
 
   if (type === 'trait' && !LOCKED.includes(target)) {
     if (enough) {
-      after = boundedTraitStep(target, before, direction, time, state.traitChanges);
+      after = boundedTraitStep(target, before, direction, time, state.traitChanges, state.base);
       reason = 'Независимые результаты поддерживают сдвиг на один пункт.';
     } else if (current && !unique.length && idle >= (current.decay ? 30 : 60) &&
         time - current.time >= 30 * DAY) {
-      after = boundedTraitStep(target, before, BASE[target] - before, time, state.traitChanges);
+      after = boundedTraitStep(target, before, state.base[target] - before, time, state.traitChanges, state.base);
       reason = 'Без новых оснований предложен шаг к исходному значению.';
     }
   } else if (type === 'habit' || type === 'interest') {
-    const postTrial = fresh.filter(card => card.direction === 1 && current && card.time > current.time);
+    const postTrial = evidenceBalance(fresh.filter(card =>
+      card.direction === 1 && current && card.time > current.time), time, halfLife).unique;
     const trialDays = new Set(postTrial.map(card => Math.floor(days(card.time)))).size;
     const weaken = type === 'habit' ? 30 : 60;
     const archive = type === 'habit' ? 60 : 120;
@@ -245,9 +285,11 @@ function replay(run) {
   if (run?.version !== VERSION || !validTime(run.time) || !Array.isArray(run.actions)) {
     throw new Error('Формат сохранения Evolution не поддерживается.');
   }
+  arrayWithin(run.actions, LIMITS.actions, 'actions');
   const state = initialState(schedule(run.scenario));
   let previous = 0;
   for (const action of run.actions) {
+    validateAction(action);
     if (!validTime(action.time) || action.time < previous || action.time > run.time) {
       throw new Error('Нарушен порядок виртуального времени.');
     }
@@ -258,23 +300,48 @@ function replay(run) {
 }
 
 export function advance(run, time) {
+  replay(run);
   if (!validTime(time) || time < run.time) throw new Error('Время можно продвигать только вперёд до 90 дней.');
   return {...run, time};
 }
 
 export function apply(run, command) {
+  if (!object(command)) throw Error('Invalid command.');
   const state = replay(run);
+  if (run.actions.length >= LIMITS.actions) throw Error('Action limit exceeded.');
   const {type, id, key} = command;
   const action = {type, ...(type === 'accept' || type === 'reject' ? {key} : {id}), time: run.time};
+  validateAction(action);
   decide(state, action);
   return {...run, actions: state.decisions};
 }
 
+function validateAction(action) {
+  if (!object(action) || !validTime(action.time)) throw Error('Invalid action.');
+  if (action.type === 'accept' || action.type === 'reject') {
+    if (typeof action.key === 'string' && action.key.length > 0 &&
+        action.key.length <= LIMITS.actionKeyLength) return;
+  } else if (action.type === 'revoke') {
+    if (typeof action.id === 'string' && identity(action.id)) return;
+  } else if (action.type === 'rollback') {
+    if (Number.isSafeInteger(action.id) && action.id > 0) return;
+  }
+  throw Error('Invalid action type, key or id.');
+}
+
 export function restore(serialized) {
-  const {version, scenario, time, actions} = JSON.parse(serialized);
+  if (typeof serialized !== 'string' || serialized.length > LIMITS.importBytes ||
+      new TextEncoder().encode(serialized).byteLength > LIMITS.importBytes) {
+    throw Error('Import exceeds UTF-8 byte limit or is not a string.');
+  }
+  const parsed = JSON.parse(serialized);
+  if (!object(parsed)) throw Error('Invalid import object.');
+  const {version, scenario, time, actions} = parsed;
   if (typeof scenario !== 'string' || !Array.isArray(actions)) {
     throw new Error('Формат сохранения Evolution не поддерживается.');
   }
+  arrayWithin(actions, LIMITS.actions, 'actions');
+  actions.forEach(validateAction);
   // Не переносим произвольные поля из чужого файла в хранилище и следующий экспорт.
   const run = {version, scenario, time, actions: actions.map(({type, time, key, id}) =>
     type === 'accept' || type === 'reject' ? {type, key, time} : {type, id, time})};
@@ -301,7 +368,9 @@ function reflectionJournal(events, run) {
 
 export function inspect(run, time = run.time) {
   if (!validTime(time) || time > run.time) throw new Error('Точка ещё недоступна.');
-  const state = replay({...run, time, actions: run.actions.filter(action => action.time <= time)});
+  const current = replay(run);
+  const state = time === run.time ? current :
+    replay({...run, time, actions: run.actions.filter(action => action.time <= time)});
   const events = state.events.filter(event => event.time <= time);
   const traits = {...BASE};
   const items = Object.entries(TRACKS).map(([target, label]) => {
@@ -329,26 +398,63 @@ export function inspect(run, time = run.time) {
 
 // В изолированной симуляции оператор следует фиксированному сценарию решений.
 // Сохранение 0.1 по-прежнему проверяет каждое ручное действие через replay.
-export function experiencePath(batches, locked = []) {
-  const state = initialState([]);
+export function experiencePath(batches, locked = [], base = BASE) {
+  const traits = profileSnapshot(base).traits;
+  validateLocked(locked);
+  arrayWithin(batches, LIMITS.batches, 'batches');
+  // Validate and copy the complete input before running any decisions.
+  let end = -1, count = 0, cardCount = 0;
+  const completedSessions = new Set();
+  const cardIdentities = new Map();
+  const owned = batches.map(batch => {
+    if (!object(batch) || !timeWithin(batch.time) || batch.time <= end ||
+        !Number.isSafeInteger(batch.line) || batch.line < 0) throw Error('Invalid experience batch.');
+    arrayWithin(batch.events, LIMITS.events, 'events');
+    count += batch.events.length;
+    if (count > LIMITS.events) throw Error('Event limit exceeded.');
+    let eventTime = end;
+    const batchSessions = new Set();
+    const events = batch.events.map(event => {
+      validateEvent(event);
+      if (event.time <= eventTime || event.time > batch.time || !identity(event.session)) {
+        throw Error('Событие за пределами сеанса.');
+      }
+      eventTime = event.time;
+      if (completedSessions.has(event.session)) throw Error('Experience session already completed.');
+      batchSessions.add(event.session);
+      arrayWithin(event.cards, LIMITS.cards, 'cards');
+      cardCount += event.cards.length;
+      if (cardCount > LIMITS.cards) throw Error('Card limit exceeded.');
+      const cards = event.cards.map(card => {
+        validateEvidence({...card, time:event.time, session:event.session});
+        if (!validTarget(card.target) || !identity(card.id)) throw Error('Invalid evidence target or id.');
+        const signature = JSON.stringify([card.target, card.origin, card.direction]);
+        if (cardIdentities.has(card.id) && cardIdentities.get(card.id) !== signature) {
+          throw Error('Conflicting evidence identity.');
+        }
+        cardIdentities.set(card.id, signature);
+        return {target:card.target, id:card.id, origin:card.origin, direction:card.direction};
+      });
+      return {time:event.time, signal:event.signal, session:event.session, cards};
+    });
+    for (const session of batchSessions) completedSessions.add(session);
+    end = batch.time;
+    return {time:batch.time, line:batch.line, events};
+  });
+  const state = initialState([], {...traits});
   const targets = new Set();
-  const traits = {...BASE};
   const items = new Map();
   const refuted = new Set();
   const series = [];
-  let previous = -1;
   let conflicts = 0;
-  for (const {time, events, line} of batches) {
-    if (!Number.isSafeInteger(time) || time <= previous) throw Error('Нарушена хронология опыта.');
+  for (const {time, events, line} of owned) {
     for (const event of events) {
-      if (event.time > time || event.time <= previous) throw Error('Событие за пределами сеанса.');
       state.events.push(event);
       for (const card of event.cards) {
         targets.add(card.target);
         if (kind(card.target) === 'view' && card.direction < 0) refuted.add(card.target);
       }
     }
-    previous = time;
     for (const target of targets) {
       if (locked.includes(target) || LOCKED.includes(target)) continue;
       // Контрпример требует предметного пересмотра. Давность и повторы его не снимают.

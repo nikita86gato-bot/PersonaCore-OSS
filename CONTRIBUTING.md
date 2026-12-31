@@ -6,4 +6,4 @@ For a proposed improvement, describe the issue, reproducible steps and expected 
 
 Never submit real conversations, user profiles, credentials, private deployment data or third-party materials without appropriate rights. Use fictional fixtures. Keep temporary simulated behavioral dynamics separate from approved profile changes. Tests are engineering checks, not clinical or human validation.
 
-Security-sensitive reports should not include exploit details or personal data in public issues. The maintainer will provide a private reporting route.
+For vulnerabilities, follow [SECURITY.md](SECURITY.md). Do not include exploit details or personal data in public issues.

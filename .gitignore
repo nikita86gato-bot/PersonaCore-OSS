@@ -1,0 +1,9 @@
+node_modules/
+coverage/
+.env
+.env.*
+*.key
+*.pem
+*.sqlite*
+*.log
+.DS_Store

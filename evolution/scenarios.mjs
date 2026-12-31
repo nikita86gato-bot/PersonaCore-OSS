@@ -1,5 +1,7 @@
+import {deepFreeze} from './freeze.mjs';
+
 export const DAY = 1440;
-export const HORIZONS = [1, 7, 30, 90];
+export const HORIZONS = Object.freeze([1, 7, 30, 90]);
 
 export const TRAITS = Object.freeze({
   humor: [65, 'Юмор'], sarcasm: [30, 'Сарказм'], selfirony: [65, 'Самоирония'],
@@ -46,7 +48,7 @@ const prints = [
 const habitScenes = [1, 3, 5, 9, 11].map((day, i) =>
   scene(day, 'focus', [evidence('habit:check', checks[i])]));
 
-export const SCENARIOS = Object.freeze({
+export const SCENARIOS = deepFreeze({
   calm: {label: 'Спокойный период', description: 'Редкие ровные обсуждения. Долговременных оснований пока нет.',
     scenes: [1, 4, 9, 17, 26, 48, 77].map(day => scene(day, 'calm'))},
   ideas: {label: 'Обсуждение новых идей', description: 'Сравните подъём любознательности с предложением об инициативе.',
@@ -94,8 +96,8 @@ export const SCENARIOS = Object.freeze({
 });
 
 export function schedule(id) {
+  if (typeof id !== 'string' || !Object.hasOwn(SCENARIOS, id)) throw new Error('Неизвестный сценарий.');
   const scenario = SCENARIOS[id];
-  if (!Object.hasOwn(SCENARIOS, id)) throw new Error('Неизвестный сценарий.');
   return scenario.scenes.map(({day, signal, cards}, index) => {
     const eventId = `${id}-${index + 1}`;
     return {

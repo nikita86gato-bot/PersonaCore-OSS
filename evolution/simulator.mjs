@@ -70,7 +70,11 @@ export class Simulator {
 
   tick(seconds) {
     if (!this.running || !Number.isFinite(seconds) || seconds <= 0) return;
-    const total = this.remainder + seconds * this.speed * DAY;
+    if (!Number.isFinite(this.speed) || this.speed <= 0) throw Error('Invalid simulation speed.');
+    const remaining = 90 * DAY - this.run.time;
+    // Bound the increment before multiplication, including huge finite clock inputs.
+    const total = seconds >= remaining / this.speed / DAY ? remaining :
+      Math.min(remaining, this.remainder + seconds * this.speed * DAY);
     this.remainder = total % 1;
     const next = Math.min(this.run.time + Math.floor(total), 90 * DAY);
     if (next !== this.run.time) {
@@ -81,7 +85,7 @@ export class Simulator {
   }
 
   checkpoint(day) {
-    const time = day * DAY;
+    const time = typeof day === 'number' ? day * DAY : NaN;
     if (!Number.isInteger(time) || time < 0 || time > 90 * DAY) {
       throw new Error('Контрольный момент должен быть между днями 0 и 90.');
     }
